@@ -210,12 +210,18 @@ def run_login_flow(
     try:
         while proc.poll() is None:
             time.sleep(0.4)
-            snap = store.backend.read_snapshot()
+            try:
+                snap = store.backend.read_snapshot()
+            except Exception:
+                snap = None
             if snap is not None:
                 fp = compute_fingerprint(snap.secret)
                 if not previous_fp or fp != previous_fp:
                     time.sleep(0.5)
-                    detected_snap = store.backend.read_snapshot() or snap
+                    try:
+                        detected_snap = store.backend.read_snapshot() or snap
+                    except Exception:
+                        detected_snap = snap
                     proc.terminate()
                     try:
                         proc.wait(timeout=2)

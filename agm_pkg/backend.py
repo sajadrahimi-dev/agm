@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -9,10 +10,24 @@ from typing import Optional
 
 SERVICE_NAME = "gemini"
 ACCOUNT_NAME = "antigravity"
+UNIFIED_ACCOUNT_NAME = "antigravity-unified"
+ACCOUNT_NAMES = (UNIFIED_ACCOUNT_NAME, ACCOUNT_NAME)
 SECRET_LABEL = "Password for 'antigravity' on 'gemini'"
 SECRET_SCHEMA = "org.freedesktop.Secret.Generic"
 
 SCOPE_FILE = Path.home() / ".config" / "antigravity" / "credential-user-scope"
+
+
+def _secret_label(account_name: str) -> str:
+    return f"Password for '{account_name}' on '{SERVICE_NAME}'"
+
+
+def is_unified_secret(secret: str) -> bool:
+    try:
+        data = json.loads(secret)
+        return isinstance(data, dict) and bool(data.get("unified"))
+    except Exception:
+        return False
 
 
 def is_termux() -> bool:
@@ -135,9 +150,9 @@ class SecretStorageBackend(CredentialBackend):
         except Exception:
             return False
 
-    def _find_item(self, col):
+    def _find_item(self, col, account_name: str):
         items = list(
-            col.search_items({"service": SERVICE_NAME, "username": ACCOUNT_NAME})
+            col.search_items({"service": SERVICE_NAME, "username": account_name})
         )
         if items:
             return items[0]
@@ -145,7 +160,7 @@ class SecretStorageBackend(CredentialBackend):
             attrs = item.get_attributes()
             if (
                 attrs.get("service") == SERVICE_NAME
-                and attrs.get("username") == ACCOUNT_NAME
+                and attrs.get("username") == account_name
             ):
                 return item
         return None
@@ -153,43 +168,51 @@ class SecretStorageBackend(CredentialBackend):
     def read_secret(self) -> Optional[str]:
         bus, col = self._get_collection()
         try:
-            item = self._find_item(col)
-            if item is None:
-                return None
-            raw = item.get_secret()
-            if not raw:
-                return None
-            return raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+            for account_name in ACCOUNT_NAMES:
+                item = self._find_item(col, account_name)
+                if item is None:
+                    continue
+                raw = item.get_secret()
+                if not raw:
+                    continue
+                return raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+            return None
         finally:
             bus.close()
 
     def write_secret(self, secret: str) -> None:
+        target = UNIFIED_ACCOUNT_NAME if is_unified_secret(secret) else ACCOUNT_NAME
+        other = ACCOUNT_NAME if target == UNIFIED_ACCOUNT_NAME else UNIFIED_ACCOUNT_NAME
         bus, col = self._get_collection()
         try:
-            item = self._find_item(col)
+            item = self._find_item(col, target)
             payload = secret.encode("utf-8")
             if item is not None:
                 item.set_secret(payload)
             else:
                 col.create_item(
-                    SECRET_LABEL,
+                    _secret_label(target),
                     {
                         "service": SERVICE_NAME,
-                        "username": ACCOUNT_NAME,
+                        "username": target,
                         "xdg:schema": SECRET_SCHEMA,
                     },
                     payload,
                     replace=True,
                 )
+            other_item = self._find_item(col, other)
+            if other_item is not None:
+                other_item.delete()
         finally:
             bus.close()
 
     def delete_secret(self) -> None:
         bus, col = self._get_collection()
         try:
-            item = self._find_item(col)
-            if item is not None:
-                item.delete()
+            for account_name in ACCOUNT_NAMES:
+                item = self._find_item(col, account_name)
+                if item is not None:
+                    item.delete()
         finally:
             bus.close()
 
@@ -212,20 +235,31 @@ class KeyringLibraryBackend(CredentialBackend):
     def read_secret(self) -> Optional[str]:
         import keyring
 
-        return keyring.get_password(SERVICE_NAME, ACCOUNT_NAME)
+        for account_name in ACCOUNT_NAMES:
+            val = keyring.get_password(SERVICE_NAME, account_name)
+            if val:
+                return val
+        return None
 
     def write_secret(self, secret: str) -> None:
         import keyring
 
-        keyring.set_password(SERVICE_NAME, ACCOUNT_NAME, secret)
+        target = UNIFIED_ACCOUNT_NAME if is_unified_secret(secret) else ACCOUNT_NAME
+        other = ACCOUNT_NAME if target == UNIFIED_ACCOUNT_NAME else UNIFIED_ACCOUNT_NAME
+        keyring.set_password(SERVICE_NAME, target, secret)
+        try:
+            keyring.delete_password(SERVICE_NAME, other)
+        except Exception:
+            pass
 
     def delete_secret(self) -> None:
         import keyring
 
-        try:
-            keyring.delete_password(SERVICE_NAME, ACCOUNT_NAME)
-        except Exception:
-            pass
+        for account_name in ACCOUNT_NAMES:
+            try:
+                keyring.delete_password(SERVICE_NAME, account_name)
+            except Exception:
+                pass
 
 
 class SecretToolBackend(CredentialBackend):
@@ -236,26 +270,29 @@ class SecretToolBackend(CredentialBackend):
         return not is_termux() and shutil.which("secret-tool") is not None
 
     def read_secret(self) -> Optional[str]:
-        res = subprocess.run(
-            ["secret-tool", "lookup", "service", SERVICE_NAME, "username", ACCOUNT_NAME],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode != 0 or not res.stdout:
-            return None
-        return res.stdout
+        for account_name in ACCOUNT_NAMES:
+            res = subprocess.run(
+                ["secret-tool", "lookup", "service", SERVICE_NAME, "username", account_name],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout:
+                return res.stdout
+        return None
 
     def write_secret(self, secret: str) -> None:
+        target = UNIFIED_ACCOUNT_NAME if is_unified_secret(secret) else ACCOUNT_NAME
+        other = ACCOUNT_NAME if target == UNIFIED_ACCOUNT_NAME else UNIFIED_ACCOUNT_NAME
         res = subprocess.run(
             [
                 "secret-tool",
                 "store",
-                f"--label={SECRET_LABEL}",
+                f"--label={_secret_label(target)}",
                 "service",
                 SERVICE_NAME,
                 "username",
-                ACCOUNT_NAME,
+                target,
             ],
             input=secret,
             text=True,
@@ -264,13 +301,19 @@ class SecretToolBackend(CredentialBackend):
         )
         if res.returncode != 0:
             raise RuntimeError(res.stderr.strip() or "secret-tool store failed")
-
-    def delete_secret(self) -> None:
         subprocess.run(
-            ["secret-tool", "clear", "service", SERVICE_NAME, "username", ACCOUNT_NAME],
+            ["secret-tool", "clear", "service", SERVICE_NAME, "username", other],
             capture_output=True,
             check=False,
         )
+
+    def delete_secret(self) -> None:
+        for account_name in ACCOUNT_NAMES:
+            subprocess.run(
+                ["secret-tool", "clear", "service", SERVICE_NAME, "username", account_name],
+                capture_output=True,
+                check=False,
+            )
 
 
 class FileFallbackBackend(CredentialBackend):

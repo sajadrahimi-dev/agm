@@ -228,12 +228,15 @@ def launch_gui(store: ProfileStore) -> int:
             return profiles_cache[idx]
         return None
 
-    def refresh() -> None:
+    def refresh(live_override=None) -> None:
         nonlocal profiles_cache
         prev_sel = get_selected()
         prev_name = prev_sel.name if prev_sel else None
 
-        live_fp, live_email = store.get_live_info()
+        if live_override is not None:
+            live_fp, live_email = live_override
+        else:
+            live_fp, live_email = store.get_live_info()
         has_live = bool(live_fp)
         profiles_cache = store.list_profiles(live_fp=live_fp, live_email=live_email)
         active_name = next((p.name for p in profiles_cache if p.is_active), None)
@@ -457,21 +460,34 @@ def launch_gui(store: ProfileStore) -> int:
         busy_flag["busy"] = True
         set_status("Syncing usage quotas for all accounts...", ACCENT)
 
+        orig_live = store.get_live_info()
+
         def _prog(pname: str, i: int, total: int) -> None:
             root.after(
                 0, lambda p=pname, idx=i, tot=total: set_status(f"Syncing quota ({idx}/{tot}): {p}...", ACCENT)
             )
 
+        def _done(pname: str, ok: bool, msg: str, i: int, total: int) -> None:
+            status_msg = f"Updated {pname} ({i}/{total})" if ok else f"{pname} ({i}/{total}) error: {msg}"
+            col = GREEN if ok else YELLOW
+            root.after(
+                0,
+                lambda sm=status_msg, c=col: (
+                    refresh(live_override=orig_live),
+                    set_status(sm, c),
+                ),
+            )
+
         def _worker() -> None:
             try:
-                res = store.refresh_all_quotas(progress_cb=_prog)
+                res = store.refresh_all_quotas(progress_cb=_prog, on_done_cb=_done)
                 ok_cnt = sum(1 for ok, _ in res.values() if ok)
                 msg = f"Synced quota for {ok_cnt}/{len(res)} accounts."
                 col = GREEN if ok_cnt == len(res) else YELLOW
                 root.after(0, lambda: (refresh(), set_status(msg, col)))
             except Exception as exc:
                 err = str(exc)
-                root.after(0, lambda: set_status(f"Quota sync error: {err}", RED))
+                root.after(0, lambda: (refresh(), set_status(f"Quota sync error: {err}", RED)))
             finally:
                 busy_flag["busy"] = False
 

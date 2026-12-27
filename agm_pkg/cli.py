@@ -143,27 +143,30 @@ def cmd_login(store: ProfileStore, args: argparse.Namespace) -> int:
 
 def cmd_quota(store: ProfileStore, args: argparse.Namespace) -> int:
     if args.all:
-        profiles = store.list_profiles()
+        live_fp, live_email = store.get_live_info()
+        profiles = store.list_profiles(live_fp=live_fp, live_email=live_email)
         if not profiles:
             _warn("No saved profiles yet.")
             return 0
         print(f"\n  {CYAN}◆{RESET} Syncing usage quota for {len(profiles)} accounts...\n")
 
         def _prog(pname: str, i: int, total: int) -> None:
-            print(f"  {GRAY}[{i}/{total}] Fetching {pname}...{RESET}")
+            print(f"  {GRAY}[{i}/{total}] Fetching {pname}...{RESET}", flush=True)
 
-        res = store.refresh_all_quotas(progress_cb=_prog)
-        print()
-        for prof in store.list_profiles():
-            ok, msg = res.get(prof.name, (False, "skipped"))
-            dot = f"{GREEN}●{RESET}" if prof.is_active else f"{GRAY}○{RESET}"
-            who = f" ({prof.email})" if prof.email else ""
-            print(f"  {dot} {BOLD}{WHITE}{prof.name}{RESET}{GRAY}{who}{RESET}")
-            if ok:
+        def _done(pname: str, ok: bool, msg: str, i: int, total: int) -> None:
+            updated_list = store.list_profiles(live_fp=live_fp, live_email=live_email)
+            prof = next((p for p in updated_list if p.name == pname), None)
+            dot = f"{GREEN}●{RESET}" if (prof and prof.is_active) else f"{GRAY}○{RESET}"
+            who = f" ({prof.email})" if (prof and prof.email) else ""
+            plan_s = f" {CYAN}({prof.plan}){RESET}" if (prof and prof.plan) else ""
+            print(f"  {dot} {BOLD}{WHITE}{pname}{RESET}{plan_s}{GRAY}{who}{RESET}")
+            if ok and prof is not None:
                 _print_quota_entries(prof.quota, indent="      ")
             else:
                 print(f"      {RED}Error: {msg}{RESET}")
-            print()
+            print(flush=True)
+
+        store.refresh_all_quotas(progress_cb=_prog, on_done_cb=_done)
         return 0
 
     try:

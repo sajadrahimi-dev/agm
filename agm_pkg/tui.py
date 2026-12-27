@@ -406,8 +406,13 @@ class AgmTUI:
         self.toast = msg
         self.toast_color = color
 
-    def _reload_state(self) -> None:
-        self.live_fp, self.live_email = self.store.get_live_info()
+    def _reload_state(
+        self, live_override: Optional[Tuple[Optional[str], str]] = None
+    ) -> None:
+        if live_override is not None:
+            self.live_fp, self.live_email = live_override
+        else:
+            self.live_fp, self.live_email = self.store.get_live_info()
         self.profiles = self.store.list_profiles(
             live_fp=self.live_fp, live_email=self.live_email
         )
@@ -693,12 +698,25 @@ class AgmTUI:
                             except Exception as exc:
                                 self._set_toast(f"✗ {exc}", RED)
                         else:
+                            orig_live = (self.live_fp, self.live_email)
+
                             def _prog(pname: str, i: int, total: int) -> None:
                                 self._set_toast(f"Syncing ({i}/{total}): {pname}...", CYAN)
                                 self._render()
 
+                            def _done(pname: str, ok: bool, msg: str, i: int, total: int) -> None:
+                                self._reload_state(live_override=orig_live)
+                                if ok:
+                                    self._set_toast(f"✓ Updated {pname} ({i}/{total})", GREEN)
+                                else:
+                                    self._set_toast(f"✗ {pname} ({i}/{total}): {msg}", YELLOW)
+                                self._render()
+
                             try:
-                                res = self.store.refresh_all_quotas(progress_cb=_prog)
+                                res = self.store.refresh_all_quotas(
+                                    progress_cb=_prog,
+                                    on_done_cb=_done,
+                                )
                                 self._reload_state()
                                 ok_cnt = sum(1 for ok, _ in res.values() if ok)
                                 self._set_toast(
@@ -706,6 +724,7 @@ class AgmTUI:
                                     GREEN if ok_cnt == len(res) else YELLOW,
                                 )
                             except Exception as exc:
+                                self._reload_state()
                                 self._set_toast(f"✗ {exc}", RED)
 
                     elif cur.key == "rename":

@@ -396,6 +396,7 @@ class ProfileStore:
     def refresh_all_quotas(
         self,
         progress_cb: Optional[Callable[[str, int, int], None]] = None,
+        on_done_cb: Optional[Callable[[str, bool, str, int, int], None]] = None,
     ) -> Dict[str, Tuple[bool, str]]:
         profiles = self.list_profiles()
         if not profiles:
@@ -409,6 +410,8 @@ class ProfileStore:
             for idx, prof in enumerate(profiles, start=1):
                 if progress_cb:
                     progress_cb(prof.name, idx, total)
+                ok = False
+                msg = ""
                 try:
                     data = self._read_profile_raw(prof.name)
                     snap = CredentialSnapshot(
@@ -421,9 +424,12 @@ class ProfileStore:
                     if plan:
                         data["plan"] = plan
                     self._write_json_secure(self._profile_path(prof.name), data)
-                    results[prof.name] = (True, "ok")
+                    ok, msg = True, "ok"
                 except Exception as exc:
-                    results[prof.name] = (False, str(exc))
+                    ok, msg = False, str(exc)
+                results[prof.name] = (ok, msg)
+                if on_done_cb:
+                    on_done_cb(prof.name, ok, msg, idx, total)
         finally:
             if original_snap is not None:
                 self.backend.write_snapshot(original_snap)

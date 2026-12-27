@@ -254,12 +254,12 @@ def run_login_flow(
         return "Same account detected — no new login was completed."
 
     detected_email = email.strip() or try_extract_email(new_snap.secret)
-    final_name = validate_name(name.strip() or suggest_profile_name(detected_email))
     prof = store.save_current(
-        final_name,
+        name.strip(),
         email=detected_email,
         note=note.strip(),
-        overwrite=True,
+        overwrite=bool(name.strip()),
+        snapshot=new_snap,
     )
 
     if fetch_quota:

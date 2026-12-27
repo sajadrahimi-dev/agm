@@ -62,7 +62,7 @@ def _print_quota_entries(quota_dict: Optional[dict], indent: str = "    ") -> No
 def cmd_list(store: ProfileStore) -> int:
     live_fp, live_email = store.get_live_info()
     has_live = bool(live_fp)
-    profiles = store.list_profiles(live_fp=live_fp)
+    profiles = store.list_profiles(live_fp=live_fp, live_email=live_email)
     active_name = next((p.name for p in profiles if p.is_active), None)
 
     print(f"\n  {BOLD}{CYAN}◆ AGM{RESET} {GRAY}v{__version__} · {store.backend.name}{RESET}\n")
@@ -229,7 +229,7 @@ def cmd_doctor(store: ProfileStore) -> int:
     agy_bin = find_agy_binary()
     live_fp, live_email = store.get_live_info()
     has_live, active_name, _ = store.get_active_status()
-    profiles = store.list_profiles(live_fp=live_fp)
+    profiles = store.list_profiles(live_fp=live_fp, live_email=live_email)
 
     print(f"\n  {BOLD}{CYAN}◆ AGM Doctor{RESET} {GRAY}v{__version__}{RESET}\n")
     print(f"  Environment : {'Termux (Android)' if is_termux() else 'Linux'}")
@@ -263,7 +263,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--backend",
-        choices=["secretstorage", "keyring", "secret-tool", "file"],
+        choices=["secretstorage", "dbus", "keyring", "secret-tool", "file"],
         help="Override credential backend",
     )
 

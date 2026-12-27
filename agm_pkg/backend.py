@@ -217,6 +217,149 @@ class SecretStorageBackend(CredentialBackend):
             bus.close()
 
 
+class DBusSecretBackend(CredentialBackend):
+
+    name = "dbus (Linux Keyring)"
+
+    _SERVICE = "org.freedesktop.secrets"
+    _SERVICE_PATH = "/org/freedesktop/secrets"
+    _DEFAULT_COL_PATH = "/org/freedesktop/secrets/aliases/default"
+
+    def _open_session(self):
+        import dbus
+
+        bus = dbus.SessionBus()
+        svc_obj = bus.get_object(self._SERVICE, self._SERVICE_PATH)
+        svc = dbus.Interface(svc_obj, "org.freedesktop.Secret.Service")
+        _, session_path = svc.OpenSession("plain", dbus.String("", variant_level=1))
+        col_path = dbus.ObjectPath(self._DEFAULT_COL_PATH)
+        col_obj = bus.get_object(self._SERVICE, col_path)
+        col_props = dbus.Interface(col_obj, "org.freedesktop.DBus.Properties")
+        if bool(col_props.Get("org.freedesktop.Secret.Collection", "Locked")):
+            svc.Unlock([col_path])
+        col = dbus.Interface(col_obj, "org.freedesktop.Secret.Collection")
+        return dbus, bus, session_path, col, col_props
+
+    def _close_session(self, dbus, bus, session_path) -> None:
+        try:
+            sess_obj = bus.get_object(self._SERVICE, session_path)
+            dbus.Interface(sess_obj, "org.freedesktop.Secret.Session").Close()
+        except Exception:
+            pass
+
+    def is_available(self) -> bool:
+        if is_termux():
+            return False
+        try:
+            dbus, bus, session_path, _, col_props = self._open_session()
+            try:
+                locked = bool(
+                    col_props.Get("org.freedesktop.Secret.Collection", "Locked")
+                )
+                return not locked
+            finally:
+                self._close_session(dbus, bus, session_path)
+        except Exception:
+            return False
+
+    def _find_item_path(self, dbus, bus, col, col_props, account_name: str):
+        items = col.SearchItems(
+            dbus.Dictionary(
+                {"service": SERVICE_NAME, "username": account_name},
+                signature="ss",
+            )
+        )
+        if items:
+            return items[0]
+        for item_path in col_props.Get("org.freedesktop.Secret.Collection", "Items"):
+            obj = bus.get_object(self._SERVICE, item_path)
+            props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
+            attrs = dict(props.Get("org.freedesktop.Secret.Item", "Attributes"))
+            if (
+                str(attrs.get("service", "")) == SERVICE_NAME
+                and str(attrs.get("username", "")) == account_name
+            ):
+                return item_path
+        return None
+
+    def read_secret(self) -> Optional[str]:
+        dbus, bus, session_path, col, col_props = self._open_session()
+        try:
+            for account_name in ACCOUNT_NAMES:
+                item_path = self._find_item_path(dbus, bus, col, col_props, account_name)
+                if item_path is None:
+                    continue
+                item = dbus.Interface(
+                    bus.get_object(self._SERVICE, item_path),
+                    "org.freedesktop.Secret.Item",
+                )
+                _, _, val, _ = item.GetSecret(session_path)
+                if not val:
+                    continue
+                return bytes(val).decode("utf-8")
+            return None
+        finally:
+            self._close_session(dbus, bus, session_path)
+
+    def write_secret(self, secret: str) -> None:
+        target = UNIFIED_ACCOUNT_NAME if is_unified_secret(secret) else ACCOUNT_NAME
+        other = ACCOUNT_NAME if target == UNIFIED_ACCOUNT_NAME else UNIFIED_ACCOUNT_NAME
+        dbus, bus, session_path, col, col_props = self._open_session()
+        try:
+            secret_struct = (
+                dbus.ObjectPath(session_path),
+                dbus.ByteArray(b""),
+                dbus.ByteArray(secret.encode("utf-8")),
+                "text/plain",
+            )
+            item_path = self._find_item_path(dbus, bus, col, col_props, target)
+            if item_path is not None:
+                item = dbus.Interface(
+                    bus.get_object(self._SERVICE, item_path),
+                    "org.freedesktop.Secret.Item",
+                )
+                item.SetSecret(secret_struct)
+            else:
+                props = dbus.Dictionary(
+                    {
+                        "org.freedesktop.Secret.Item.Label": dbus.String(
+                            _secret_label(target)
+                        ),
+                        "org.freedesktop.Secret.Item.Attributes": dbus.Dictionary(
+                            {
+                                "service": SERVICE_NAME,
+                                "username": target,
+                                "xdg:schema": SECRET_SCHEMA,
+                            },
+                            signature="ss",
+                        ),
+                    },
+                    signature="sv",
+                )
+                col.CreateItem(props, secret_struct, dbus.Boolean(True))
+            other_path = self._find_item_path(dbus, bus, col, col_props, other)
+            if other_path is not None:
+                dbus.Interface(
+                    bus.get_object(self._SERVICE, other_path),
+                    "org.freedesktop.Secret.Item",
+                ).Delete()
+        finally:
+            self._close_session(dbus, bus, session_path)
+
+    def delete_secret(self) -> None:
+        dbus, bus, session_path, col, col_props = self._open_session()
+        try:
+            for account_name in ACCOUNT_NAMES:
+                item_path = self._find_item_path(dbus, bus, col, col_props, account_name)
+                if item_path is not None:
+                    dbus.Interface(
+                        bus.get_object(self._SERVICE, item_path),
+                        "org.freedesktop.Secret.Item",
+                    ).Delete()
+        finally:
+            self._close_session(dbus, bus, session_path)
+
+
 class KeyringLibraryBackend(CredentialBackend):
 
     name = "keyring"
@@ -322,18 +465,21 @@ class FileFallbackBackend(CredentialBackend):
 
     def __init__(self, path: Optional[Path] = None) -> None:
         env_path = os.environ.get("AGM_CRED_FILE")
+        self._candidates = [
+            Path.home() / ".gemini" / "antigravity-cli" / "antigravity-oauth-token",
+            Path.home() / ".gemini" / "antigravity" / "antigravity-oauth-token",
+            Path.home() / ".config" / "antigravity" / "credentials",
+        ]
         if path is not None:
+            self._explicit = True
             self.path = path
         elif env_path:
+            self._explicit = True
             self.path = Path(env_path).expanduser()
         else:
-            candidates = [
-                Path.home() / ".gemini" / "antigravity-cli" / "antigravity-oauth-token",
-                Path.home() / ".gemini" / "antigravity" / "antigravity-oauth-token",
-                Path.home() / ".config" / "antigravity" / "credentials",
-            ]
-            chosen = candidates[0]
-            for c in candidates:
+            self._explicit = False
+            chosen = self._candidates[0]
+            for c in self._candidates:
                 if c.is_file():
                     chosen = c
                     break
@@ -343,10 +489,23 @@ class FileFallbackBackend(CredentialBackend):
         return True
 
     def read_secret(self) -> Optional[str]:
-        if not self.path.is_file():
-            return None
-        content = self.path.read_text(encoding="utf-8").strip()
-        return content or None
+        paths = [self.path] if self._explicit else [self.path, *self._candidates]
+        seen = set()
+        for p in paths:
+            if p in seen:
+                continue
+            seen.add(p)
+            if not p.is_file():
+                continue
+            try:
+                content = p.read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            if content:
+                if not self._explicit:
+                    self.path = p
+                return content
+        return None
 
     def write_secret(self, secret: str) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -363,8 +522,17 @@ class FileFallbackBackend(CredentialBackend):
         os.replace(tmp, self.path)
 
     def delete_secret(self) -> None:
-        if self.path.is_file():
-            self.path.unlink()
+        paths = [self.path] if self._explicit else [self.path, *self._candidates]
+        seen = set()
+        for p in paths:
+            if p in seen:
+                continue
+            seen.add(p)
+            if p.is_file():
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
 
 
 def get_backend(force: Optional[str] = None) -> CredentialBackend:
@@ -373,6 +541,8 @@ def get_backend(force: Optional[str] = None) -> CredentialBackend:
         return FileFallbackBackend()
     if forced == "secretstorage":
         return SecretStorageBackend()
+    if forced == "dbus":
+        return DBusSecretBackend()
     if forced == "keyring":
         return KeyringLibraryBackend()
     if forced == "secret-tool":
@@ -380,6 +550,7 @@ def get_backend(force: Optional[str] = None) -> CredentialBackend:
 
     for backend in (
         SecretStorageBackend(),
+        DBusSecretBackend(),
         KeyringLibraryBackend(),
         SecretToolBackend(),
     ):

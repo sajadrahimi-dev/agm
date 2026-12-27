@@ -235,7 +235,7 @@ def launch_gui(store: ProfileStore) -> int:
 
         live_fp, live_email = store.get_live_info()
         has_live = bool(live_fp)
-        profiles_cache = store.list_profiles(live_fp=live_fp)
+        profiles_cache = store.list_profiles(live_fp=live_fp, live_email=live_email)
         active_name = next((p.name for p in profiles_cache if p.is_active), None)
 
         if active_name:

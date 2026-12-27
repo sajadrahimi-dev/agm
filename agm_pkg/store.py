@@ -274,8 +274,9 @@ class ProfileStore:
         note: str = "",
         overwrite: bool = False,
         quota: Optional[Dict[str, Any]] = None,
+        snapshot: Optional[CredentialSnapshot] = None,
     ) -> ProfileInfo:
-        snap = self.backend.read_snapshot()
+        snap = snapshot if snapshot is not None else self.backend.read_snapshot()
         if snap is None:
             raise RuntimeError(
                 "No active Antigravity login found. Log in with `agy` first."
@@ -286,9 +287,16 @@ class ProfileStore:
         if not name.strip() and existing_for_email:
             clean_name = existing_for_email
             overwrite = True
+        elif not name.strip():
+            base = validate_name(suggest_profile_name(detected_email))
+            candidate = base
+            counter = 2
+            while self.profile_exists(candidate):
+                candidate = f"{base}-{counter}"
+                counter += 1
+            clean_name = candidate
         else:
-            raw_name = name.strip() or suggest_profile_name(detected_email)
-            clean_name = validate_name(raw_name)
+            clean_name = validate_name(name.strip())
         path = self._profile_path(clean_name)
         if path.exists() and not overwrite:
             raise FileExistsError(

@@ -30,12 +30,14 @@ git clone https://github.com/sajadrahimi-dev/agm.git ~/.agm && ~/.agm/install.sh
 ## Usage
 
 ```bash
-agm                 # Interactive menu
-agm gui             # Desktop GUI
-agm login           # Add & auto-save new account
-agm use <name>      # Switch account (CLI & GUI)
-agm quota --all     # Refresh quotas & plans
-agm update          # Update AGM from GitHub
+agm                     # Interactive menu
+agm widget              # Launch desktop quota widget (Linux GTK 3)
+agm widget autostart on # Auto-start widget on desktop login
+agm gui                 # Desktop GUI
+agm login               # Add & auto-save new account
+agm use <name>          # Switch account (CLI & GUI)
+agm quota --all         # Refresh quotas & plans
+agm update              # Update AGM from GitHub
 ```
 
 ## Uninstall

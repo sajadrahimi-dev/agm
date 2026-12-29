@@ -228,6 +228,70 @@ def cmd_logout(store: ProfileStore) -> int:
     return 0
 
 
+def cmd_widget(store: ProfileStore, args: argparse.Namespace) -> int:
+    from .widget import (
+        is_autostart_enabled,
+        is_widget_available,
+        is_widget_running,
+        restart_widget,
+        run_widget_foreground,
+        set_autostart,
+        start_widget_background,
+        stop_widget,
+    )
+
+    action = (args.widget_action or "start").lower()
+
+    if args.foreground or action in ("run", "fg"):
+        return run_widget_foreground(store)
+
+    if action == "start":
+        ok, msg = start_widget_background()
+        (_ok if ok else _err)(msg)
+        return 0 if ok else 1
+
+    if action == "stop":
+        ok, msg = stop_widget()
+        (_ok if ok else _warn)(msg)
+        return 0 if ok else 1
+
+    if action == "restart":
+        ok, msg = restart_widget()
+        (_ok if ok else _err)(msg)
+        return 0 if ok else 1
+
+    if action == "status":
+        avail, reason = is_widget_available()
+        pid = is_widget_running()
+        auto = is_autostart_enabled()
+        print(f"\n  {BOLD}{CYAN}◆ AGM Desktop Widget{RESET}\n")
+        print(f"  Status    : {f'{GREEN}Running{RESET} (PID {pid})' if pid else f'{GRAY}Stopped{RESET}'}")
+        print(f"  Autostart : {f'{GREEN}Enabled{RESET}' if auto else f'{GRAY}Disabled{RESET}'}")
+        if not avail:
+            print(f"  Support   : {YELLOW}{reason}{RESET}")
+        print()
+        return 0
+
+    if action == "autostart":
+        mode = (args.widget_arg or "").lower()
+        if not mode:
+            auto = is_autostart_enabled()
+            _ok(f"Widget autostart is currently {'enabled' if auto else 'disabled'}.")
+            return 0
+        if mode in ("on", "enable", "true", "1"):
+            ok, msg = set_autostart(True)
+        elif mode in ("off", "disable", "false", "0"):
+            ok, msg = set_autostart(False)
+        else:
+            _err("Usage: agm widget autostart [on|off]")
+            return 1
+        (_ok if ok else _err)(msg)
+        return 0 if ok else 1
+
+    _err(f"Unknown widget action '{action}'. Use: start, stop, restart, status, autostart")
+    return 1
+
+
 def cmd_doctor(store: ProfileStore) -> int:
     agy_bin = find_agy_binary()
     live_fp, live_email = store.get_live_info()
@@ -274,6 +338,29 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("menu", help="Open interactive TUI menu (default)")
     sub.add_parser("gui", help="Open lightweight desktop GUI window")
+
+    p_widget = sub.add_parser(
+        "widget", help="Launch or manage the Linux desktop quota widget"
+    )
+    p_widget.add_argument(
+        "widget_action",
+        nargs="?",
+        default="start",
+        choices=["start", "stop", "restart", "status", "autostart"],
+        help="Widget action (default: start)",
+    )
+    p_widget.add_argument(
+        "widget_arg",
+        nargs="?",
+        default="",
+        help="Optional argument (e.g. on/off for autostart)",
+    )
+    p_widget.add_argument(
+        "-f",
+        "--foreground",
+        action="store_true",
+        help="Run widget in the foreground (do not detach)",
+    )
 
     sub.add_parser("ls", aliases=["list"], help="List saved accounts & cached quotas")
     sub.add_parser("status", help="Show currently active account & email")
@@ -357,11 +444,24 @@ def main(argv: Optional[List[str]] = None) -> int:
         return cmd_rename(store, args)
     if args.command == "logout":
         return cmd_logout(store)
+    if args.command == "widget":
+        return cmd_widget(store, args)
     if args.command == "doctor":
         return cmd_doctor(store)
     if args.command == "update":
         updated, msg = check_and_update()
-        if updated or "up to date" in msg.lower():
+        if updated:
+            _ok(msg)
+            try:
+                from .widget import is_widget_running, restart_widget
+
+                if is_widget_running() is not None:
+                    w_ok, w_msg = restart_widget()
+                    (_ok if w_ok else _warn)(w_msg)
+            except Exception:
+                pass
+            return 0
+        if "up to date" in msg.lower():
             _ok(msg)
             return 0
         _err(msg)

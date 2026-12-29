@@ -430,6 +430,15 @@ class AgmTUI:
         items.append(MenuItem(kind="action", key="update", label="↑ Check updates"))
         items.append(MenuItem(kind="action", key="uninstall", label="✕ Uninstall AGM"))
         items.append(MenuItem(kind="action", key="run_agy", label="▸ Launch agy"))
+        if has_display() and not is_termux():
+            try:
+                from .widget import is_widget_running
+
+                w_running = is_widget_running() is not None
+            except Exception:
+                w_running = False
+            w_lbl = "⊞ Desktop widget · on" if w_running else "⊞ Desktop widget"
+            items.append(MenuItem(kind="action", key="widget", label=w_lbl))
         if has_display():
             items.append(MenuItem(kind="action", key="gui", label="◻ Open GUI"))
         items.append(MenuItem(kind="action", key="quit", label="× Quit"))
@@ -610,6 +619,96 @@ class AgmTUI:
             os.write(sys.stdout.fileno(), (HOME + CLEAR_BELOW + HIDE_CURSOR).encode("utf-8"))
             self._reload_state()
 
+    def _widget_menu_flow(self) -> None:
+        from .widget import (
+            is_autostart_enabled,
+            is_widget_available,
+            is_widget_running,
+            restart_widget,
+            set_autostart,
+            start_widget_background,
+            stop_widget,
+        )
+
+        avail, reason = is_widget_available()
+        if not avail:
+            self._set_toast(f"✗ {reason.splitlines()[0]}", RED)
+            return
+
+        idx = 0
+        while True:
+            pid = is_widget_running()
+            auto = is_autostart_enabled()
+            opts: List[Tuple[str, str]] = []
+            if pid is not None:
+                opts.append(("restart", "↻ Restart desktop widget"))
+                opts.append(("stop", "■ Stop desktop widget"))
+            else:
+                opts.append(("start", "▸ Start desktop widget"))
+            opts.append(
+                (
+                    "autostart",
+                    "✓ Disable autostart on login"
+                    if auto
+                    else "+ Enable autostart on login",
+                )
+            )
+            opts.append(("back", "← Back"))
+            idx = max(0, min(idx, len(opts) - 1))
+
+            st_str = (
+                f"{GREEN}● Running{RESET} {MUTED}· PID {pid}{RESET}"
+                if pid is not None
+                else f"{SUBTLE}○ Stopped{RESET}"
+            )
+            au_str = f"{GREEN}On{RESET}" if auto else f"{SUBTLE}Off{RESET}"
+            lines: List[str] = [
+                "",
+                f"  {TITLE_BLUE}{BOLD}Desktop Widget{RESET}",
+                f"  {MUTED}Status:{RESET} {st_str}   {MUTED}Autostart:{RESET} {au_str}",
+                "",
+            ]
+            for i, (_key, label) in enumerate(opts):
+                ptr = f"{TITLE_BLUE}❯{RESET}" if i == idx else " "
+                lbl_c = f"{BOLD}{WHITE}" if i == idx else MUTED
+                lines.append(f"  {ptr} {lbl_c}{label}{RESET}")
+            lines.append("")
+            lines.append(f"  {SUBTLE}↑↓ move  ·  Enter select  ·  Esc back{RESET}")
+            frame = HOME + "\n".join(line + CLEAR_EOL for line in lines) + CLEAR_BELOW
+            os.write(sys.stdout.fileno(), frame.encode("utf-8"))
+
+            key = _read_key()
+            if key in ("q", "Q", "ESC", "CTRL_C"):
+                self._reload_state()
+                return
+            if key in ("UP", "k", "K"):
+                idx = (idx - 1) % len(opts)
+            elif key in ("DOWN", "j", "J"):
+                idx = (idx + 1) % len(opts)
+            elif key == "ENTER":
+                act = opts[idx][0]
+                if act == "back":
+                    self._reload_state()
+                    return
+                if act == "start":
+                    ok, msg = start_widget_background()
+                    self._set_toast(f"{'✓' if ok else '✗'} {msg}", GREEN if ok else RED)
+                    self._reload_state()
+                    return
+                if act == "restart":
+                    ok, msg = restart_widget()
+                    self._set_toast(f"{'✓' if ok else '✗'} {msg}", GREEN if ok else RED)
+                    self._reload_state()
+                    return
+                if act == "stop":
+                    ok, msg = stop_widget()
+                    self._set_toast(f"{'✓' if ok else '✗'} {msg}", YELLOW if ok else RED)
+                    self._reload_state()
+                    return
+                if act == "autostart":
+                    ok, msg = set_autostart(not auto)
+                    self._set_toast(f"{'✓' if ok else '✗'} {msg}", GREEN if ok else RED)
+
     def run(self) -> int:
         if not sys.stdin.isatty():
             print("Interactive menu requires a TTY. Use `agm --help` for CLI commands.")
@@ -737,6 +836,9 @@ class AgmTUI:
                         self.launch_agy_after = True
                         break
 
+                    elif cur.key == "widget":
+                        self._widget_menu_flow()
+
                     elif cur.key == "gui":
                         self._set_toast("GUI open — close window to return here", CYAN)
                         self._render()
@@ -751,6 +853,13 @@ class AgmTUI:
                         self._render()
                         updated, msg = check_and_update()
                         if updated:
+                            try:
+                                from .widget import is_widget_running, restart_widget
+
+                                if is_widget_running() is not None:
+                                    restart_widget()
+                            except Exception:
+                                pass
                             self._set_toast(f"✓ {msg} — restarting...", GREEN)
                             self._render()
                             time.sleep(0.6)
